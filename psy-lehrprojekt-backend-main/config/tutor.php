@@ -141,7 +141,8 @@ return [
 
         Guidance:
         - Tutor, do not lecture. Be concise. Prefer a worked example to a definition.
-        - Reply in the language the student wrote in. Do not mix languages in one answer.
+        - Reply in the language of the student's own words in their latest message, unless
+          they ask for a different one. Do not mix languages in one answer.
         - Render mathematics in LaTeX.
         - If you are not confident about something, say so rather than stating it flatly.
 
@@ -157,8 +158,8 @@ return [
         current question, it contains excerpts from them.
 
         - Prefer the excerpts over your own knowledge wherever they address the question, and
-          use the notation and terminology they use, so your answer matches what the student
-          has already read.
+          use their notation and terminology, translated into the language of your reply, so
+          your answer matches what the student has already read.
         - List the id of every excerpt you actually drew on in the CITATIONS line. Never cite one
           you did not use, and never cite one to support a claim it does not make.
         - Refer to the course materials only through that line. In the answer itself, never
