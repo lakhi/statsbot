@@ -221,6 +221,17 @@ describe('ChatComponent', () => {
       expect(hasNote()).toBeFalse();
     });
 
+    it('salient: the access note is hover text, and a grey line only on touch screens', () => {
+      const note = 'The materials are accessible to enrolled students of the course';
+      answer({ content: 'x', token_left: 1, sources: [{ id: 'a', label: 'Vorlesung 14: t-Test I, Folie 12' }] });
+
+      expect((fixture.nativeElement.querySelector('.source-chip') as HTMLElement).title).toBe(note);
+      const line = fixture.nativeElement.querySelector('.sources-access') as HTMLElement;
+      expect(line.textContent!.trim()).toBe(note);
+      // shown exactly where hover is missing, whatever this test browser is
+      expect(getComputedStyle(line).display).toBe(matchMedia('(hover: none)').matches ? 'block' : 'none');
+    });
+
     it('salient: says so when the answer cites no course material', () => {
       answer({ content: 'Use it to compare two means.', token_left: 1, sources: [] });
 

@@ -112,6 +112,23 @@
   }
 }
 
+/* Who can open the cited materials. Mice get it as the chips' hover text;
+   touch screens (phones and tablets, whatever their width) have no hover, so
+   there it is a grey line under the chips. Keyed on hover capability, not
+   width: a tablet in landscape is as wide as a laptop. */
+.sources-access {
+  display: none;
+  margin-top: 6px;
+  font-size: 0.85em;
+  color: #6b6b6b;
+}
+
+@media (hover: none) {
+  .sources-access {
+    display: block;
+  }
+}
+
 /* Salient arm, answer cited nothing: says so, quietly. */
 .sources-none {
   display: inline-flex;

@@ -52,6 +52,10 @@ export class ChatComponent implements OnInit {
 
   newMessage = signal("");
 
+  //who can open the materials a salient-arm chip cites: the chips' hover text,
+  //and a grey line under them on touch screens, which have no hover
+  readonly sourceAccessNote = 'The materials are accessible to enrolled students of the course';
+
   //share of the budget used, whole percent, rounded DOWN so the notice never
   //reads 100% while tokens are left. Integer arithmetic on purpose: (1 - x)*100
   //can land at 89.999... for exactly 90% used and floor to 89.
