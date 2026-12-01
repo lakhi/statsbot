@@ -7,7 +7,8 @@ export class Source{
 
   //the full citation, e.g. "Statistik I · Vorlesung 14: t-Test · Folie 11".
   //Written by the corpus pipeline; the hyptest pilot falls back to
-  //"<heading>, p. <page>". Shown on hover, and in full when a chip is tapped.
+  //"<heading>, p. <page>". Read by screen readers, and shown in full when a
+  //chip is tapped (hover shows who can open the materials instead).
   label!: string;
 
   //the label in parts, when the index has them, so a chip that runs out of

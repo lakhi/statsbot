@@ -247,10 +247,10 @@ describe('ChatComponent', () => {
                   { id: 'k23-5', label: 'Statistik I · Prüfung SoSe 2023, 1. Termin · Frage 5',
           cite: { course: 'Statistik I', doc: 'Prüfung SoSe 2023, 1. Termin', topic: null, pos: 'Frage 5' } }] });
 
-      // the full label is what hover and screen readers get (the DOM puts the topic last)
+      // screen readers get the full label (the DOM puts the topic last); hover says who can open the materials
       const all = Array.from(fixture.nativeElement.querySelectorAll('.source-chip')) as HTMLElement[];
-      expect(all.map(c => c.title)).toEqual([label, 'Statistik I · Prüfung SoSe 2023, 1. Termin · Frage 5']);
-      expect(all.map(c => c.getAttribute('aria-label'))).toEqual(all.map(c => c.title));
+      expect(all.map(c => c.getAttribute('aria-label'))).toEqual([label, 'Statistik I · Prüfung SoSe 2023, 1. Termin · Frage 5']);
+      expect(all.map(c => c.title)).toEqual(Array(2).fill('The materials are accessible to enrolled students of the course'));
 
       const chip = all[0];
       expect(chip.querySelector('.cite-where')!.textContent).toContain('Statistik für Fortgeschrittene · Einheit 5');
@@ -265,10 +265,11 @@ describe('ChatComponent', () => {
       expect(styles('.cite-pos').whiteSpace).toBe('nowrap');
     });
 
-    it('salient: a tap shows the full label in place', () => {
+    it('salient: a tap shows the full label in place, without the chip looking clickable', () => {
       answer({ content: 'x', token_left: 1, sources: [{ id: 'a', label: 'Statistik I · Vorlesung 14: t-Test · Folie 11',
         cite: { course: 'Statistik I', doc: 'Vorlesung 14', topic: 't-Test', pos: 'Folie 11' } }] });
       const chip = fixture.nativeElement.querySelector('.source-chip') as HTMLElement;
+      expect(getComputedStyle(chip).cursor).toBe('default');
 
       chip.click();
       expect(chip.classList).toContain('expanded');

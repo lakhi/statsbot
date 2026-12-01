@@ -97,15 +97,17 @@
       @if(msg.sources.length){
         <!-- One chip per line. When a label is too long only the topic shortens
              ("…"); course, document and slide always stay readable - on a phone
-             the topic moves to its own second line. The full label is on hover
-             (title), read by screen readers (aria-label), and shown in place on
-             tap/Enter. The topic comes last in the DOM so the phone layout can
-             put it on that second line; on wider screens CSS order puts it back
-             between document and slide. -->
+             the topic moves to its own second line. The full label is read by
+             screen readers (aria-label) and shown in place on tap/Enter - a
+             quiet extra, so the chip does not look clickable (no hand cursor).
+             Hover (title) says who can open the materials. The topic comes last
+             in the DOM so the phone layout can put it on that second line; on
+             wider screens CSS order puts it back between document and slide. -->
         <div class="sources">
           @for(source of msg.sources; track source.id){
             <span class="source-chip" #chip tabindex="0" role="button"
-                  [title]="source.label" [attr.aria-label]="source.label"
+                  title="The materials are accessible to enrolled students of the course"
+                  [attr.aria-label]="source.label"
                   (click)="chip.classList.toggle('expanded')"
                   (keydown.enter)="chip.classList.toggle('expanded')"><mat-icon>description</mat-icon>
               @if(source.cite){

@@ -20,7 +20,9 @@
   max-width: 100%;
   box-sizing: border-box;
   white-space: nowrap;
-  cursor: pointer;
+  /* Tap-to-expand is a quiet extra: it only shows something when a label is
+     shortened, so a hand cursor would promise a click that mostly does nothing. */
+  cursor: default;
   font-size: 0.9em;
   font-weight: 500;
   color: #5c3b00;
