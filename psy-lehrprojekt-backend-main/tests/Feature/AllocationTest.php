@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Student;
+use App\Support\RosterHash;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -15,7 +16,7 @@ class AllocationTest extends TestCase
     {
         parent::setUp();
 
-        config(['study.phase' => 'test', 'study.admin_uids' => ['u:admin']]);
+        config(['study.phase' => 'test', 'study.admin_uids' => ['u:admin'], 'study.roster_key' => 'test-roster-key']);
 
         $_SERVER['uid'] = 'u:test01';
         $_SERVER['givenName'] = 'Test';
@@ -42,7 +43,7 @@ class AllocationTest extends TestCase
     private function roster(string $uid, string $status): void
     {
         DB::table('roster')->insert([
-            'uid' => $uid, 'status' => $status, 'provenance' => 'test',
+            'uid_hash' => RosterHash::of($uid), 'status' => $status, 'provenance' => 'test',
             'created_at' => now(), 'updated_at' => now(),
         ]);
     }
@@ -67,7 +68,7 @@ class AllocationTest extends TestCase
 
     public function test_slots_are_claimed_in_sequence_order_within_a_stratum(): void
     {
-        $this->seedSequence('bachelor', ['rag', 'no_rag', 'no_rag', 'rag']);
+        $this->seedSequence('bachelor-new', ['rag', 'no_rag', 'no_rag', 'rag']);
         $this->roster('u:one', 'bachelor');
         $this->roster('u:two', 'bachelor');
 
@@ -79,8 +80,8 @@ class AllocationTest extends TestCase
     {
         // the test seed opens the two strata on OPPOSITE arms precisely so that a
         // single shared sequence would show up here rather than look plausible
-        $this->seedSequence('bachelor', ['rag', 'no_rag']);
-        $this->seedSequence('master', ['no_rag', 'rag']);
+        $this->seedSequence('bachelor-new', ['rag', 'no_rag']);
+        $this->seedSequence('master-new', ['no_rag', 'rag']);
         $this->roster('u:ba', 'bachelor');
         $this->roster('u:ma', 'master');
 
@@ -90,7 +91,7 @@ class AllocationTest extends TestCase
 
     public function test_re_registering_does_not_consume_a_second_slot(): void
     {
-        $this->seedSequence('bachelor', ['rag', 'no_rag']);
+        $this->seedSequence('bachelor-new', ['rag', 'no_rag']);
         $this->roster('u:one', 'bachelor');
 
         $this->assertSame('rag', $this->armAfterRegistering('u:one'));
@@ -108,6 +109,8 @@ class AllocationTest extends TestCase
 
         $this->assertSame('unknown',
             DB::table('allocation_slot')->where('claimed_uid', 'u:walkin')->value('stratum'));
+        $this->assertSame('unknown', DB::table('students')->where('uid', 'u:walkin')->value('stratum'),
+            'the stratum is frozen on the student at allocation');
     }
 
     public function test_an_exhausted_sequence_refuses_rather_than_improvising(): void
@@ -122,8 +125,8 @@ class AllocationTest extends TestCase
 
     public function test_the_study_sequence_is_untouched_by_a_test_phase_claim(): void
     {
-        $this->seedSequence('bachelor', ['rag'], 'test');
-        $this->seedSequence('bachelor', ['no_rag', 'rag'], 'study');
+        $this->seedSequence('bachelor-new', ['rag'], 'test');
+        $this->seedSequence('bachelor-new', ['no_rag', 'rag'], 'study');
         $this->roster('u:one', 'bachelor');
 
         $this->assertSame('rag', $this->armAfterRegistering('u:one'));
@@ -136,7 +139,7 @@ class AllocationTest extends TestCase
     public function test_phase_off_registers_without_allocating(): void
     {
         config(['study.phase' => 'off']);
-        $this->seedSequence('bachelor', ['rag']);
+        $this->seedSequence('bachelor-new', ['rag']);
         $this->roster('u:one', 'bachelor');
 
         $this->assertNull($this->armAfterRegistering('u:one'));
@@ -146,7 +149,7 @@ class AllocationTest extends TestCase
 
     public function test_students_arm_and_the_claimed_slot_always_agree(): void
     {
-        $this->seedSequence('master', ['no_rag', 'rag']);
+        $this->seedSequence('master-new', ['no_rag', 'rag']);
         $this->roster('u:one', 'master');
         $this->roster('u:two', 'master');
 
@@ -167,7 +170,7 @@ class AllocationTest extends TestCase
 
     public function test_the_monitor_reports_buckets_and_the_ledger(): void
     {
-        $this->seedSequence('bachelor', ['rag_salient', 'no_rag', 'rag_nonsalient']);
+        $this->seedSequence('bachelor-new', ['rag_salient', 'no_rag', 'rag_nonsalient']);
         $this->roster('u:one', 'bachelor');
         $this->register('u:one');
 
@@ -175,17 +178,17 @@ class AllocationTest extends TestCase
         $this->getJson('/api/study/monitor')
             ->assertOk()
             //every configured arm is a column, even at zero
-            ->assertJsonPath('buckets.bachelor.rag_salient', 1)
-            ->assertJsonPath('buckets.bachelor.rag_nonsalient', 0)
-            ->assertJsonPath('buckets.bachelor.no_rag', 0)
-            ->assertJsonPath('slots_remaining.bachelor', 2)
+            ->assertJsonPath('buckets.bachelor-new.rag_salient', 1)
+            ->assertJsonPath('buckets.bachelor-new.rag_nonsalient', 0)
+            ->assertJsonPath('buckets.bachelor-new.no_rag', 0)
+            ->assertJsonPath('slots_remaining.bachelor-new', 2)
             ->assertJsonPath('ledger.0.uid', 'u:one')
             ->assertJsonPath('ledger.0.consistent', true);
     }
 
     public function test_reset_releases_test_slots_and_sends_students_back_to_the_disclaimer(): void
     {
-        $this->seedSequence('bachelor', ['rag', 'no_rag']);
+        $this->seedSequence('bachelor-new', ['rag', 'no_rag']);
         $this->roster('u:one', 'bachelor');
         $this->register('u:one');
 
@@ -206,19 +209,26 @@ class AllocationTest extends TestCase
     {
         $this->artisan('study:seed-test', ['--with-unknown' => true])->assertSuccessful();
 
-        foreach (['bachelor', 'master', 'unknown'] as $stratum) {
-            $perArm = DB::table('allocation_slot')
-                ->where('phase', 'test')->where('stratum', $stratum)
-                ->selectRaw('arm, COUNT(*) AS n')->groupBy('arm')
-                ->pluck('n', 'arm')->map(fn ($n) => (int) $n)->sort()->all();
+        foreach (['bachelor-new', 'bachelor-returning', 'master-new', 'master-returning', 'unknown'] as $stratum) {
+            $arms = DB::table('allocation_slot')->where('phase', 'test')->where('stratum', $stratum)
+                ->orderBy('seq')->pluck('arm')->all();
 
-            $this->assertSame(['no_rag', 'rag_nonsalient', 'rag_salient'], collect($perArm)->keys()->sort()->values()->all());
-            $this->assertCount(1, array_unique($perArm), "$stratum is not balanced across arms");
+            $this->assertNotEmpty($arms, "$stratum is not seeded");
+            // permuted blocks of three: every block holds each arm once
+            foreach (array_chunk($arms, 3) as $block) {
+                $this->assertSame(['no_rag', 'rag_nonsalient', 'rag_salient'], collect($block)->sort()->values()->all(),
+                    "$stratum has a block that is not one of each arm");
+            }
         }
 
-        // different openings, so a shared counter would be visibly wrong
-        $openings = DB::table('allocation_slot')->where('seq', 1)->pluck('arm', 'stratum');
-        $this->assertNotSame($openings['bachelor'], $openings['master']);
+        // three arms, four strata: openings must repeat, so the FIRST-TWO pairs
+        // differ instead - a shared counter or a wrong stratum is visibly wrong
+        $pairs = [];
+        foreach (['bachelor-new', 'bachelor-returning', 'master-new', 'master-returning'] as $stratum) {
+            $pairs[] = implode('/', DB::table('allocation_slot')->where('phase', 'test')->where('stratum', $stratum)
+                ->where('seq', '<=', 2)->orderBy('seq')->pluck('arm')->all());
+        }
+        $this->assertCount(4, array_unique($pairs));
     }
 
     /** A student holding an arm with no claimed slot behind it. */
@@ -235,7 +245,7 @@ class AllocationTest extends TestCase
     {
         // the pod's state: two-arm claims, plus an arm a past --force reseed
         // orphaned. Neither may block the reseed or survive it.
-        $this->seedSequence('bachelor', ['rag', 'no_rag']);
+        $this->seedSequence('bachelor-new', ['rag', 'no_rag']);
         $this->roster('u:one', 'bachelor');
         $this->register('u:one');
         $this->orphan('u:orphan', 'rag');
@@ -251,8 +261,8 @@ class AllocationTest extends TestCase
 
         $this->assertSame(0, DB::table('allocation_slot')->whereNotNull('claimed_uid')->count());
         $this->assertSame(0, DB::table('allocation_slot')->where('arm', 'rag')->count(), 'old two-arm slots remain');
-        // bachelor 6 + master 6 + unknown 12
-        $this->assertSame(24, DB::table('allocation_slot')->where('phase', 'test')->count());
+        // four strata x 6 + unknown 12
+        $this->assertSame(36, DB::table('allocation_slot')->where('phase', 'test')->count());
     }
 
     public function test_a_released_student_is_allocated_again_at_the_disclaimer(): void
@@ -268,7 +278,7 @@ class AllocationTest extends TestCase
     {
         // on a stack that ran the study, "an arm with no test slot" is a real
         // participant - nothing may be released there
-        $this->seedSequence('bachelor', ['rag_salient'], 'study');
+        $this->seedSequence('bachelor-new', ['rag_salient'], 'study');
         DB::table('allocation_slot')->where('phase', 'study')->update(['claimed_uid' => 'u:real']);
         $this->orphan('u:real', 'rag_salient');
 
@@ -284,7 +294,7 @@ class AllocationTest extends TestCase
     {
         // 'rag' agrees with itself, so a plain comparison would call it ok while
         // /messages answers that student as control
-        $this->seedSequence('bachelor', ['rag']);
+        $this->seedSequence('bachelor-new', ['rag']);
         $this->roster('u:one', 'bachelor');
         $this->register('u:one');
 
@@ -292,7 +302,7 @@ class AllocationTest extends TestCase
         $this->getJson('/api/study/monitor')
             ->assertJsonPath('ledger.0.known_arm', false)
             ->assertJsonPath('ledger.0.consistent', false)
-            ->assertJsonPath('buckets.bachelor.rag', 1);
+            ->assertJsonPath('buckets.bachelor-new.rag', 1);
 
         $html = $this->get('/api/study/monitor?format=html')->assertOk()->getContent();
         $this->assertStringContainsString('<th>rag (unknown)</th>', $html);

@@ -110,15 +110,15 @@ class RegistrationStateTest extends TestCase
     {
         // The path the study depends on: an existing row reset to registered=0
         // must be able to reach /register and claim a slot.
-        config(['study.phase' => 'test']);
+        config(['study.phase' => 'test', 'study.roster_key' => 'test-roster-key']);
         $this->seedStudent(false);
 
         DB::table('roster')->insert([
-            'uid' => 'u:test01', 'status' => 'bachelor', 'provenance' => 'test',
+            'uid_hash' => \App\Support\RosterHash::of('u:test01'), 'status' => 'bachelor', 'provenance' => 'test',
             'created_at' => now(), 'updated_at' => now(),
         ]);
         DB::table('allocation_slot')->insert([
-            'phase' => 'test', 'stratum' => 'bachelor', 'seq' => 1, 'arm' => 'rag',
+            'phase' => 'test', 'stratum' => 'bachelor-new', 'seq' => 1, 'arm' => 'rag',
             'created_at' => now(), 'updated_at' => now(),
         ]);
 

@@ -42,6 +42,38 @@ return [
     'unknown_stratum' => 'unknown',
 
     /*
+    | When the real study opens, as an ISO 8601 instant WITH its offset, e.g.
+    | 2026-12-14T00:00:00+01:00 (midnight in Vienna). In the 'study' phase
+    | nothing is allocated before this instant: the stack can be deployed and
+    | seeded days ahead ("armed") and opens by the clock, with nobody at a
+    | keyboard. Unset or unparseable in 'study' = never opens (the monitor says
+    | so). Ignored in 'test', which allocates at once.
+    |
+    | The same instant is the cut-off for prior use: a student is 'returning'
+    | if they sent at least one message before it.
+    */
+
+    'opens_at' => env('STUDY_OPENS_AT'),
+
+    /*
+    | Key for the roster's HMAC-SHA256 of each u:account ID. The roster on the
+    | pod holds only these hashes and the level, so the u:account IDs of
+    | students who never use StatsBot are not readable here. Same key in the
+    | macOS Keychain (statsbot-roster-key) for building the import file.
+    */
+
+    'roster_key' => env('ROSTER_KEY'),
+
+    /*
+    | The study's per-student token budget. Every student gets a fresh budget
+    | of this size at the moment they are allocated in the 'study' phase (the
+    | preregistration's "fresh budget at go-live": no message can precede
+    | allocation). 0 = leave the budget alone.
+    */
+
+    'token_limit' => (int) env('TOKEN_LIMIT', 0),
+
+    /*
     |--------------------------------------------------------------------------
     | Arms
     |--------------------------------------------------------------------------

@@ -2,15 +2,17 @@
 
 namespace App\Console\Commands;
 
+use App\Support\RosterHash;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Upserts one roster row: the stratum lookup used at allocation time.
  *
- * During the test phase this is how two logins cover four buckets - the
- * stratum is a table row, not a property of the person, so the same uid is
- * re-pointed from bachelor to master between runs.
+ * During the test phase this is how two logins cover the strata - the level is
+ * a table row, not a property of the person, so the same uid is re-pointed
+ * from bachelor to master between runs (prior use comes from the uid's own
+ * history). The uid is stored only as its HMAC (App\Support\RosterHash).
  */
 class StudyRoster extends Command
 {
@@ -30,6 +32,14 @@ class StudyRoster extends Command
 
         $uid = $this->argument('uid');
 
+        try {
+            $hash = RosterHash::of($uid);
+        } catch (\RuntimeException $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
+        }
+
         $values = [
             'status' => $status,
             'provenance' => $this->option('provenance'),
@@ -38,13 +48,13 @@ class StudyRoster extends Command
 
         //only stamp created_at on a genuine insert - re-pointing a uid between
         //runs should not look like a new roster entry
-        if (! DB::table('roster')->where('uid', $uid)->exists()) {
+        if (! DB::table('roster')->where('uid_hash', $hash)->exists()) {
             $values['created_at'] = now();
         }
 
-        DB::table('roster')->updateOrInsert(['uid' => $uid], $values);
+        DB::table('roster')->updateOrInsert(['uid_hash' => $hash], $values);
 
-        $this->info($uid.' -> '.$status);
+        $this->info($uid.' -> '.$status.' ('.substr($hash, 0, 8).')');
 
         return self::SUCCESS;
     }

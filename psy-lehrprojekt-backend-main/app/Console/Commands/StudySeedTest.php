@@ -9,11 +9,12 @@ use Illuminate\Support\Facades\DB;
 /**
  * Seeds the 'test' randomisation sequence used to rehearse allocation.
  *
- * Permuted blocks of six - two of each of the three arms - with a different
- * opening arm per stratum. That keeps the old design goal: the most likely
- * implementation bug produces a VISIBLY wrong result rather than a plausible
- * one. A version that kept one global sequence instead of one per stratum would
- * hand bachelor's second claimant master's opening arm.
+ * The study's four strata ({bachelor,master}-{new,returning}), each two
+ * permuted blocks of three. With three arms and four strata some openings must
+ * repeat, so every stratum gets a different FIRST-TWO pair instead: the most
+ * likely implementation bug - one shared counter instead of one per stratum,
+ * or the wrong stratum - then produces a visibly wrong result rather than a
+ * plausible one.
  *
  * No 'unknown' slots by default, deliberately: a roster lookup that misfires
  * then aborts with 503 instead of quietly allocating from a fallback sequence.
@@ -29,8 +30,10 @@ class StudySeedTest extends Command
     protected $description = 'Seed the test-phase allocation sequence';
 
     private const SEQUENCES = [
-        'bachelor' => ['rag_salient', 'no_rag', 'rag_nonsalient', 'rag_nonsalient', 'rag_salient', 'no_rag'],
-        'master' => ['no_rag', 'rag_nonsalient', 'rag_salient', 'rag_salient', 'no_rag', 'rag_nonsalient'],
+        'bachelor-new' => ['rag_salient', 'no_rag', 'rag_nonsalient', 'rag_nonsalient', 'rag_salient', 'no_rag'],
+        'bachelor-returning' => ['no_rag', 'rag_nonsalient', 'rag_salient', 'rag_salient', 'no_rag', 'rag_nonsalient'],
+        'master-new' => ['rag_nonsalient', 'rag_salient', 'no_rag', 'no_rag', 'rag_nonsalient', 'rag_salient'],
+        'master-returning' => ['rag_salient', 'rag_nonsalient', 'no_rag', 'no_rag', 'rag_salient', 'rag_nonsalient'],
     ];
 
     /** Two blocks: enough for a handful of teammates. */
@@ -103,7 +106,7 @@ class StudySeedTest extends Command
         });
 
         foreach ($sequences as $stratum => $arms) {
-            $this->line(sprintf('%-9s %s', $stratum, implode(', ', $arms)));
+            $this->line(sprintf('%-19s %s', $stratum, implode(', ', $arms)));
         }
 
         $this->info('Test sequence seeded.');

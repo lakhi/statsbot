@@ -28,5 +28,6 @@ class Student extends Model
     protected $hidden = [
         'arm',
         'allocated_at',
+        'stratum',
     ];
 }

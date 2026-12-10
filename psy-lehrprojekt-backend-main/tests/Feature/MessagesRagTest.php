@@ -649,4 +649,74 @@ class MessagesRagTest extends TestCase
         $this->assertSame($chip, json_decode(History::first()->sources_shown, true)[0],
             'a reloaded thread replays exactly the chip that was shown');
     }
+
+    public function test_each_turn_records_the_model_version_finish_reason_and_latency(): void
+    {
+        $this->seedStudent();
+        Http::fake([
+            '*/embeddings*' => Http::response(['data' => [['embedding' => [1, 0, 0], 'index' => 0]]]),
+            '*/chat/completions*' => Http::response([
+                'model' => 'gpt-6.1-terra-2026-10-26',
+                'choices' => [['message' => ['content' => self::reply(['answer' => 'ok', 'citations' => []])], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 5, 'total_tokens' => 15],
+            ]),
+        ]);
+
+        $this->ask('what is a p-value?')->assertOk();
+
+        $row = History::first();
+        $this->assertSame('gpt-6.1-terra-2026-10-26', $row->model);
+        $this->assertSame('stop', $row->finish_reason);
+        $this->assertIsInt($row->latency_ms);
+        $this->assertGreaterThanOrEqual(0, $row->latency_ms);
+    }
+
+    public function test_a_failed_azure_call_is_recorded_and_refused_without_a_history_row(): void
+    {
+        $student = $this->seedStudent();
+        Http::fake([
+            '*/embeddings*' => Http::response(['data' => [['embedding' => [1, 0, 0], 'index' => 0]]]),
+            '*/chat/completions*' => Http::response(['error' => ['code' => 'InternalServerError', 'message' => 'boom']], 500),
+        ]);
+
+        $this->ask('what is a p-value?')->assertStatus(502);
+
+        $this->assertSame(0, History::count(), 'a failed turn is never saved as an answer');
+        $err = \Illuminate\Support\Facades\DB::table('turn_error')->first();
+        $this->assertSame($student->id, (int) $err->student_id);
+        $this->assertSame('rag_salient', $err->arm);
+        $this->assertSame(500, (int) $err->http_status);
+        $this->assertSame('InternalServerError', $err->error);
+        $this->assertSame(10000, (int) Student::first()->token_left, 'nothing is billed for a failed turn');
+    }
+
+    public function test_an_empty_filtered_answer_is_a_failed_turn_not_a_blank_reply(): void
+    {
+        $this->seedStudent();
+        Http::fake([
+            '*/embeddings*' => Http::response(['data' => [['embedding' => [1, 0, 0], 'index' => 0]]]),
+            '*/chat/completions*' => Http::response([
+                'choices' => [['message' => ['content' => null], 'finish_reason' => 'content_filter']],
+                'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 0, 'total_tokens' => 10],
+            ]),
+        ]);
+
+        $this->ask('what is a p-value?')->assertStatus(502);
+
+        $this->assertSame(0, History::count());
+        $this->assertSame('empty:content_filter', \Illuminate\Support\Facades\DB::table('turn_error')->value('error'));
+    }
+
+    public function test_a_connection_failure_is_recorded_as_a_failed_turn(): void
+    {
+        $this->seedStudent(arm: 'no_rag');
+        Http::fake(fn () => throw new \Illuminate\Http\Client\ConnectionException('timed out'));
+
+        $this->ask('what is a p-value?')->assertStatus(504);
+
+        $err = \Illuminate\Support\Facades\DB::table('turn_error')->first();
+        $this->assertSame('connection', $err->error);
+        $this->assertSame('no_rag', $err->arm);
+        $this->assertNull($err->http_status);
+    }
 }

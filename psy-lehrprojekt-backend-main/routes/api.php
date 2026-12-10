@@ -5,6 +5,7 @@ use App\Models\Student;
 use App\Services\Allocator;
 use App\Services\KbRetriever;
 use App\Services\TutorPrompt;
+use App\Support\RosterHash;
 use App\Support\StudyArm;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +15,16 @@ use Illuminate\Validation\Rule;
 
 Route::get('/student', function (Request $request) {
 
-    return $request->student;
+    $student = $request->student;
+
+    //An open study sends every student without an arm through the disclaimer
+    //first (Allocator::mustAllocate) - including students who accepted it
+    //before the study. Reported here, not stored: /register stores it.
+    if (Allocator::mustAllocate($student)) {
+        $student->registered = false;
+    }
+
+    return $student;
 
 });
 
@@ -119,6 +129,9 @@ Route::get('/history/{started}', function (Request $request, $started) {
 
 Route::post('/messages', function (Request $request) {
 
+    //history.latency_ms: server time from here to the answer
+    $t0 = microtime(true);
+
     $validated = $request->validate([
         'messages.*.content' => 'required|string',
         'messages.*.role' => 'required|in:assistant,user',
@@ -142,6 +155,12 @@ Route::post('/messages', function (Request $request) {
 
     if ($student->token_left <= 0) {
         abort(403, 'no tokens left');
+    }
+
+    //in an open study no message is answered without an arm - a tab left open
+    //across the opening instant gets this, reloads, and sees the disclaimer
+    if (Allocator::mustAllocate($student)) {
+        abort(409, 'allocation required');
     }
 
     //Grounding is per-STUDENT, not per-deployment: the trial arm decides whether
@@ -185,13 +204,38 @@ Route::post('/messages', function (Request $request) {
         $payload['temperature'] = 0.7;
     }
 
-    $gptResponse = Http::withHeaders([
-        'Content-Type' => 'application/json',
-        'api-key' => env('AZURE_API_KEY', 'no_key_available'),
-    ])->post(env('AZURE_ENDPOINT', 'no_endpoint_available').'/openai/deployments/'.env('AZURE_DEPLOYMENT', 'no_deployment_available').'/chat/completions?api-version='.env('AZURE_API_VERSION', 'no_api_version_available'), $payload);
+    try {
+        $gptResponse = Http::withHeaders([
+            'Content-Type' => 'application/json',
+            'api-key' => env('AZURE_API_KEY', 'no_key_available'),
+        ])->post(env('AZURE_ENDPOINT', 'no_endpoint_available').'/openai/deployments/'.env('AZURE_DEPLOYMENT', 'no_deployment_available').'/chat/completions?api-version='.env('AZURE_API_VERSION', 'no_api_version_available'), $payload);
+    } catch (\Illuminate\Http\Client\ConnectionException) {
+        $gptResponse = null;
+    }
+
+    //A turn that failed outright is recorded (turn_error, no message text) and
+    //refused, never saved as an empty answer: failure rates per condition are
+    //part of the analysis, and before this a failed turn left no trace at all.
+    $content = $gptResponse?->successful() ? ($gptResponse['choices'][0]['message']['content'] ?? null) : null;
+    if ($gptResponse === null || trim((string) $content) === '') {
+        $finish = $gptResponse?->successful() ? ($gptResponse['choices'][0]['finish_reason'] ?? null) : null;
+        DB::table('turn_error')->insert([
+            'student_id' => $student->id,
+            'arm' => $arm,
+            'started' => $started,
+            'http_status' => $gptResponse?->status(),
+            'error' => $gptResponse === null ? 'connection'
+                : ($finish !== null ? 'empty:'.$finish : (string) ($gptResponse['error']['code'] ?? 'http_'.$gptResponse->status())),
+            'latency_ms' => (int) round((microtime(true) - $t0) * 1000),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        abort($gptResponse === null ? 504 : 502, 'the model did not answer');
+    }
 
     //plain text ending in a "CITATIONS: ..." line; parse() splits the two and strips stray ids
-    $answer = TutorPrompt::parse($gptResponse['choices'][0]['message']['content'] ?? null, $hits);
+    $answer = TutorPrompt::parse($content, $hits);
 
     //THE point where the RAG arms differ. null = this arm displays no sources;
     //[] = salient, nothing to cite (the UI shows its "no matching course
@@ -236,6 +280,11 @@ Route::post('/messages', function (Request $request) {
     //arm they were later allocated to. The EFFECTIVE arm, so a test-URL turn is
     //filed under the arm it was actually answered by.
     $history->arm = $arm;
+
+    //see the add_study_analysis_columns migration
+    $history->model = $gptResponse['model'] ?? null;
+    $history->finish_reason = $gptResponse['choices'][0]['finish_reason'] ?? null;
+    $history->latency_ms = (int) round((microtime(true) - $t0) * 1000);
 
     $history->save();
 
@@ -294,7 +343,16 @@ Route::get('/study/monitor', function (Request $request) {
 
     study_require_admin($request);
 
+    //ALLOCATION ONLY. Nothing on this page may show outcomes (sessions,
+    //messages, active days) by condition: the preregistration (section 9) says
+    //they are not looked at before the window closes. Counts that scale with
+    //use (failed turns, unallocated turns) are shown as totals, never per arm.
+
     $phase = (string) config('study.phase');
+    $state = Allocator::state();
+    $opens = Allocator::opensAt();
+    $unknown = (string) config('study.unknown_stratum');
+    $study = $phase === 'study';
 
     $slots = DB::table('allocation_slot')
         ->where('phase', $phase)
@@ -316,10 +374,14 @@ Route::get('/study/monitor', function (Request $request) {
     $buckets = [];
     $ledger = [];
     $remaining = [];
+    $seeded = [];
+    $sequence = [];
 
     foreach ($slots as $slot) {
         $buckets[$slot->stratum] ??= array_fill_keys($arms, 0);
         $remaining[$slot->stratum] ??= 0;
+        $seeded[$slot->stratum] = ($seeded[$slot->stratum] ?? 0) + 1;
+        $sequence[$slot->stratum][] = $slot->arm;
 
         if ($slot->claimed_uid === null) {
             $remaining[$slot->stratum]++;
@@ -339,7 +401,9 @@ Route::get('/study/monitor', function (Request $request) {
             'seq' => $slot->seq,
             'stratum' => $slot->stratum,
             'arm' => $slot->arm,
-            'uid' => $slot->claimed_uid,
+            //the study shows a pseudonym (first 8 hex of the roster HMAC); the
+            //rehearsal keeps raw uids, which is how testers find themselves
+            'uid' => $study ? RosterHash::pseudonym($slot->claimed_uid) : $slot->claimed_uid,
             'claimed_at' => $slot->claimed_at,
             'student_arm' => $armByUid[$slot->claimed_uid] ?? null,
             'known_arm' => $knownArm,
@@ -349,6 +413,63 @@ Route::get('/study/monitor', function (Request $request) {
 
     usort($ledger, fn ($a, $b) => strcmp((string) $a['claimed_at'], (string) $b['claimed_at']));
 
+    //totals, margins and the balance check, all from the claimed slots
+    $zero = array_fill_keys($arms, 0);
+    $totals = ['eligible' => $zero, 'excluded' => $zero];
+    $margins = ['bachelor' => $zero, 'master' => $zero, 'new' => $zero, 'returning' => $zero];
+    $balance = [];
+    foreach ($buckets as $stratum => $byArm) {
+        $group = $stratum === $unknown ? 'excluded' : 'eligible';
+        [$level, $prior] = array_pad(explode('-', $stratum, 2), 2, null);
+        foreach ($byArm as $arm => $n) {
+            $totals[$group][$arm] = ($totals[$group][$arm] ?? 0) + $n;
+            if ($group === 'eligible' && isset($margins[$level])) {
+                $margins[$level][$arm] = ($margins[$level][$arm] ?? 0) + $n;
+            }
+            if ($group === 'eligible' && $prior !== null && isset($margins[$prior])) {
+                $margins[$prior][$arm] = ($margins[$prior][$arm] ?? 0) + $n;
+            }
+        }
+        $configured = array_intersect_key($byArm, $zero);
+        $balance[$stratum] = max($configured) - min($configured);
+    }
+
+    $fingerprints = array_map(fn ($seq) => substr(hash('sha256', implode(',', $seq)), 0, 12), $sequence);
+
+    //Roster health. The silent failure this catches: a wrong ROSTER_KEY or a
+    //different uid normalisation makes every lookup miss, and every student is
+    //allocated as 'unknown' - excluded from the analysis without any error.
+    $rosterLevels = DB::table('roster')->selectRaw('status, COUNT(*) AS n')->groupBy('status')->pluck('n', 'status')
+        ->map(fn ($n) => (int) $n)->all();
+    $matched = null;
+    if (RosterHash::configured()) {
+        $hashes = DB::table('students')->pluck('uid')->map(fn ($u) => RosterHash::of((string) $u))->all();
+        $matched = ['bachelor' => 0, 'master' => 0];
+        foreach (array_chunk($hashes, 500) as $chunk) {
+            foreach (DB::table('roster')->whereIn('uid_hash', $chunk)->pluck('status') as $level) {
+                $matched[$level] = ($matched[$level] ?? 0) + 1;
+            }
+        }
+    }
+    $roster = [
+        'rows' => $rosterLevels,
+        'key_set' => RosterHash::configured(),
+        'accounts' => DB::table('students')->count(),
+        'accounts_on_roster' => $matched,
+    ];
+
+    //alarms - totals only (see the note at the top)
+    $claimedTotal = array_sum(array_map('array_sum', $buckets));
+    $since = $opens?->copy()->setTimezone((string) config('app.timezone'))->format('Y-m-d H:i:s');
+    $alarms = [
+        'mismatches' => count(array_filter($ledger, fn ($r) => ! $r['consistent'])),
+        'unbalanced_strata' => array_keys(array_filter($balance, fn ($d) => $d > 1)),
+        'unknown_share' => $claimedTotal ? array_sum($totals['excluded']) / $claimedTotal : null,
+        //a message answered without an arm in the open study (the guard should make this 0)
+        'unallocated_turns' => $study && $since ? DB::table('history')->whereNull('arm')->where('created_at', '>=', $since)->count() : null,
+        'failed_turns' => $study && $since ? DB::table('turn_error')->where('created_at', '>=', $since)->count() : null,
+    ];
+
     //which corpus the RAG arms are answering from, and whether it loads at all:
     //KbRetriever fails soft, so a broken index would otherwise only show up as
     //both RAG arms quietly answering like no-RAG
@@ -356,11 +477,21 @@ Route::get('/study/monitor', function (Request $request) {
 
     $payload = [
         'phase' => $phase,
+        'state' => $state,
+        'opens_at' => $opens?->toIso8601String(),
+        'now' => now()->toIso8601String(),
         'rag_enabled' => (bool) config('tutor.rag_enabled'),
         'arm_override' => (bool) config('study.arm_override'),
         'index' => $index,
+        'totals' => $totals,
+        'margins' => $margins,
         'buckets' => $buckets,
+        'balance' => $balance,
         'slots_remaining' => $remaining,
+        'slots_seeded' => $seeded,
+        'fingerprints' => $fingerprints,
+        'roster' => $roster,
+        'alarms' => $alarms,
         'ledger' => $ledger,
     ];
 
@@ -368,6 +499,40 @@ Route::get('/study/monitor', function (Request $request) {
         return response()->json($payload);
     }
 
+    //configured arms first, then any stale arm the slots still carry - a claim
+    //under an unconfigured arm must show up here, not vanish from the counts
+    $columns = $arms;
+    foreach ($buckets as $byArm) {
+        foreach (array_keys($byArm) as $arm) {
+            if (! in_array($arm, $columns, true)) {
+                $columns[] = $arm;
+            }
+        }
+    }
+    $armHeaders = implode('', array_map(
+        fn ($a) => '<th>'.e($a).(StudyArm::known($a) ? '' : ' (unknown)').'</th>',
+        $columns
+    ));
+    $cells = fn (array $byArm) => implode('', array_map(fn ($a) => '<td>'.(int) ($byArm[$a] ?? 0).'</td>', $columns))
+        .'<td><b>'.(int) array_sum($byArm).'</b></td>';
+    $red = fn (bool $bad, string $text) => $bad ? '<b style="color:#b00">'.$text.'</b>' : $text;
+
+    $totalRows = '';
+    foreach (['eligible' => 'Eligible (4 strata)', 'excluded' => 'Excluded (not on roster)'] as $k => $label) {
+        $totalRows .= '<tr><td>'.$label.'</td>'.$cells($totals[$k]).'</tr>';
+    }
+    $marginRows = '';
+    foreach ($margins as $k => $byArm) {
+        $marginRows .= '<tr><td>'.e($k).'</td>'.$cells($byArm).'</tr>';
+    }
+    $strataRows = '';
+    foreach ($buckets as $stratum => $byArm) {
+        $strataRows .= sprintf(
+            '<tr><td>%s</td>%s<td>%s</td><td>%d / %d</td><td><code>%s</code></td></tr>',
+            e($stratum), $cells($byArm), $red(($balance[$stratum] ?? 0) > 1, (string) ($balance[$stratum] ?? 0)),
+            ($seeded[$stratum] ?? 0) - ($remaining[$stratum] ?? 0), $seeded[$stratum] ?? 0, e($fingerprints[$stratum] ?? '')
+        );
+    }
     $rows = '';
     foreach ($ledger as $r) {
         $flag = $r['consistent'] ? '' : ' style="background:#fdd"';
@@ -383,50 +548,44 @@ Route::get('/study/monitor', function (Request $request) {
         );
     }
 
-    //configured arms first, then any stale arm the slots still carry - a claim
-    //under an unconfigured arm must show up here, not vanish from the counts
-    $columns = $arms;
-    foreach ($buckets as $byArm) {
-        foreach (array_keys($byArm) as $arm) {
-            if (! in_array($arm, $columns, true)) {
-                $columns[] = $arm;
-            }
-        }
-    }
-
-    $counts = '';
-    foreach ($buckets as $stratum => $byArm) {
-        $cells = '';
-        foreach ($columns as $arm) {
-            $cells .= '<td>'.(int) ($byArm[$arm] ?? 0).'</td>';
-        }
-        $counts .= sprintf(
-            '<tr><td>%s</td>%s<td>%d</td></tr>',
-            e($stratum),
-            $cells,
-            $remaining[$stratum] ?? 0
-        );
-    }
-    $armHeaders = implode('', array_map(
-        fn ($a) => '<th>'.e($a).(StudyArm::known($a) ? '' : ' (unknown)').'</th>',
-        $columns
-    ));
+    $stateText = match ($state) {
+        'armed' => 'ARMED &middot; opens '.e((string) $opens?->toIso8601String()).' (in '.e(now()->diffForHumans($opens, ['syntax' => \Carbon\CarbonInterface::DIFF_ABSOLUTE])).')',
+        'open' => 'OPEN since '.e((string) $opens?->toIso8601String()),
+        'misconfigured' => '<b style="color:#b00">STUDY PHASE BUT NO VALID STUDY_OPENS_AT - never opens</b>',
+        default => e($state),
+    };
+    $m = $roster['accounts_on_roster'];
+    $rosterText = 'roster rows: bachelor '.(int) ($rosterLevels['bachelor'] ?? 0).' &middot; master '.(int) ($rosterLevels['master'] ?? 0)
+        .' &middot; ROSTER_KEY '.($roster['key_set'] ? 'set' : '<b style="color:#b00">MISSING</b>')
+        .' &middot; existing accounts on the roster: '.($m === null ? '&mdash;'
+            : $red(($m['bachelor'] + $m['master']) === 0 && $roster['accounts'] > 0, (string) ($m['bachelor'] + $m['master']))
+              .' ('.(int) $m['bachelor'].' BA / '.(int) $m['master'].' MA) of '.(int) $roster['accounts']);
+    $a = $alarms;
+    $alarmText = 'mismatches: '.$red($a['mismatches'] > 0, (string) $a['mismatches'])
+        .' &middot; unbalanced strata: '.$red($a['unbalanced_strata'] !== [], $a['unbalanced_strata'] === [] ? 'none' : e(implode(', ', $a['unbalanced_strata'])))
+        .' &middot; unknown share of claims: '.($a['unknown_share'] === null ? '&mdash;' : $red($a['unknown_share'] > 0.6, (string) round(100 * $a['unknown_share']).'%'))
+        .' &middot; unallocated turns since opening: '.($a['unallocated_turns'] === null ? '&mdash;' : $red($a['unallocated_turns'] > 0, (string) $a['unallocated_turns']))
+        .' &middot; failed turns since opening (all arms): '.($a['failed_turns'] === null ? '&mdash;' : (string) $a['failed_turns']);
 
     return response(
-        '<!doctype html><meta charset="utf-8"><title>StatsBot allocation</title>'
-        .'<style>body{font:14px system-ui;margin:2rem}table{border-collapse:collapse;margin-bottom:2rem}'
-        .'td,th{border:1px solid #ccc;padding:.35rem .7rem;text-align:left}</style>'
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="60"><title>StatsBot allocation</title>'
+        .'<style>body{font:14px system-ui;margin:2rem}table{border-collapse:collapse;margin-bottom:1.5rem}'
+        .'td,th{border:1px solid #ccc;padding:.35rem .7rem;text-align:left}code{font-size:12px}</style>'
         .'<h1>Allocation monitor</h1>'
-        .'<p>phase: <b>'.e($phase).'</b> &middot; RAG_ENABLED: <b>'
+        .'<p>phase: <b>'.e($phase).'</b> &middot; '.$stateText.' &middot; RAG_ENABLED: <b>'
         .(config('tutor.rag_enabled') ? 'true' : 'false').'</b> &middot; arm override: <b>'
         .(config('study.arm_override') ? 'ON' : 'off').'</b></p>'
         .'<p>index: '.($index['ok']
             ? '<b>'.e((string) $index['version']).'</b> &middot; '.(int) $index['chunks'].' chunks ('
                 .(int) $index['with_citations'].' with citations) &middot; sha256 '.e(substr((string) $index['sha256'], 0, 12))
             : '<b style="color:#b00">NOT LOADABLE</b> &middot; '.e((string) $index['error'])).'</p>'
-        .'<h2>Buckets</h2><table><tr><th>stratum</th>'.$armHeaders.'<th>slots left</th></tr>'
-        .$counts.'</table>'
-        .'<h2>Claim ledger</h2><table><tr><th>seq</th><th>stratum</th><th>arm</th><th>uid</th>'
+        .'<p>'.$rosterText.'</p><p>'.$alarmText.'</p>'
+        .'<p style="color:#666">Allocation counts only. Outcomes by condition are not shown before 31 January 2027 (preregistration, section 9).</p>'
+        .'<h2>Totals</h2><table><tr><th></th>'.$armHeaders.'<th>total</th></tr>'.$totalRows.'</table>'
+        .'<h2>Per stratum</h2><table><tr><th>stratum</th>'.$armHeaders.'<th>total</th><th>max&minus;min</th><th>claimed / seeded</th><th>sequence sha256</th></tr>'
+        .$strataRows.'</table>'
+        .'<h2>Margins (eligible)</h2><table><tr><th></th>'.$armHeaders.'<th>total</th></tr>'.$marginRows.'</table>'
+        .'<h2>Claim ledger</h2><table><tr><th>seq</th><th>stratum</th><th>arm</th><th>'.($study ? 'pseudonym' : 'uid').'</th>'
         .'<th>claimed at</th><th>students.arm</th></tr>'.$rows.'</table>',
         200,
         ['Content-Type' => 'text/html; charset=utf-8']

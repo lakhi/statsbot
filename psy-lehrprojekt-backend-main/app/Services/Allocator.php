@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Student;
+use App\Support\RosterHash;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -22,21 +24,129 @@ use Illuminate\Support\Facades\Log;
  */
 class Allocator
 {
-    /** Allocation only happens in a running phase. 'off' leaves arm = NULL. */
+    /**
+     * Allocation happens in 'test' at once, and in 'study' only from the
+     * opening instant on (STUDY_OPENS_AT). 'off' leaves arm = NULL.
+     */
     public static function enabled(): bool
     {
-        return in_array(config('study.phase'), ['test', 'study'], true);
+        $phase = config('study.phase');
+
+        if ($phase === 'test') {
+            return true;
+        }
+
+        if ($phase !== 'study') {
+            return false;
+        }
+
+        $opens = self::opensAt();
+
+        return $opens !== null && ! now()->lessThan($opens);
+    }
+
+    /** The opening instant, or null when unset or unparseable. */
+    public static function opensAt(): ?Carbon
+    {
+        $raw = trim((string) config('study.opens_at'));
+
+        if ($raw === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse($raw);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**
-     * Degree level for this uid, or the unknown stratum when the roster has no
-     * row. Absence is a normal outcome, not an error: the student is allocated
-     * and flagged, never turned away.
+     * off | test | armed (study, before the opening instant) | open |
+     * misconfigured (study with no usable opening instant: never opens).
      */
-    public static function stratumFor(string $uid): string
+    public static function state(): string
     {
-        return DB::table('roster')->where('uid', $uid)->value('status')
-            ?? (string) config('study.unknown_stratum');
+        $phase = config('study.phase');
+
+        if ($phase === 'test') {
+            return 'test';
+        }
+
+        if ($phase !== 'study') {
+            return 'off';
+        }
+
+        if (self::opensAt() === null) {
+            return 'misconfigured';
+        }
+
+        return self::enabled() ? 'open' : 'armed';
+    }
+
+    /**
+     * In an open study, a student without an arm must go through the
+     * disclaimer before anything else. GET /student reports them as not
+     * registered and POST /messages refuses them, so "every study message has
+     * an arm" holds by construction - it replaces a mass `registered = 0`
+     * reset whose ordering could silently leave students chatting unallocated
+     * (= answered as control).
+     */
+    public static function mustAllocate(Student $student): bool
+    {
+        return config('study.phase') === 'study' && self::enabled() && $student->arm === null;
+    }
+
+    /** bachelor | master from the roster, or null when the uid is not on it. */
+    public static function levelFor(string $uid): ?string
+    {
+        return DB::table('roster')->where('uid_hash', RosterHash::of($uid))->value('status');
+    }
+
+    /**
+     * Whether the student sent at least one message before the cut-off: the
+     * opening instant in the study, or "ever" when none is set (test phase).
+     *
+     * history.created_at holds UTC wall-clock strings (APP_TIMEZONE=UTC), and
+     * the query grammar formats a date binding AS IS, without converting it.
+     * An opening instant written with +01:00 must therefore be moved to the
+     * app timezone first, or the cut-off is an hour off.
+     */
+    public static function priorUse(Student $student): bool
+    {
+        if (! $student->id) {
+            return false;
+        }
+
+        $query = DB::table('history')->where('student_id', $student->id);
+
+        $opens = self::opensAt();
+        if ($opens !== null) {
+            $query->where('created_at', '<',
+                $opens->copy()->setTimezone((string) config('app.timezone'))->format('Y-m-d H:i:s'));
+        }
+
+        return $query->exists();
+    }
+
+    /**
+     * The stratum this student is allocated in: {level}-{returning|new}, or
+     * the unknown stratum when the uid is not on the roster. Absence is a
+     * normal outcome, not an error: the student is allocated and flagged,
+     * never turned away. Both facts are fixed before the study opens - the
+     * roster is imported beforehand and prior use only counts messages before
+     * the opening instant - so reading them at the disclaimer is the same as
+     * a snapshot taken at midnight.
+     */
+    public static function stratumFor(Student $student): string
+    {
+        $level = self::levelFor((string) $student->uid);
+
+        if ($level === null) {
+            return (string) config('study.unknown_stratum');
+        }
+
+        return $level.'-'.(self::priorUse($student) ? 'returning' : 'new');
     }
 
     /**
@@ -66,11 +176,12 @@ class Allocator
             if ($locked && $locked->arm !== null) {
                 $student->arm = $locked->arm;
                 $student->allocated_at = $locked->allocated_at;
+                $student->stratum = $locked->stratum;
 
                 return $locked->arm;
             }
 
-            $stratum = self::stratumFor($student->uid);
+            $stratum = self::stratumFor($student);
 
             $query = DB::table('allocation_slot')
                 ->where('phase', $phase)
@@ -111,6 +222,16 @@ class Allocator
 
             $student->arm = $slot->arm;
             $student->allocated_at = now();
+            $student->stratum = $stratum;
+
+            //a fresh budget for the study, counted from allocation - the
+            //preregistration's "fresh budget at go-live", since no message can
+            //precede allocation. Test-phase rehearsals keep their budget.
+            $limit = (int) config('study.token_limit');
+            if ($phase === 'study' && $limit > 0) {
+                $student->token_limit = $limit;
+                $student->token_left = $limit;
+            }
 
             //saved HERE, inside the claim transaction. Stamping the arm outside
             //it would let a crash between the two leave a claimed slot whose
@@ -179,6 +300,7 @@ class Allocator
                     ->update([
                         'arm' => null,
                         'allocated_at' => null,
+                        'stratum' => null,
                         'registered' => 0,
                         'token_left' => DB::raw('token_limit'),
                         'updated_at' => now(),
