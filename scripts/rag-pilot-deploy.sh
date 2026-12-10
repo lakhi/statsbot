@@ -298,11 +298,13 @@ if [ "$cur_index" = "$OLD_INDEX" ] && [ -f "$NEW_INDEX.json" ]; then
   log ".env: RAG_INDEX_PATH moved from the hyptest pilot index to kb-corpus"
 fi
 
-# The study's chat model, chosen in the 27 Nov 2026 bake-off and preregistered.
-# A pilot .env derived from live inherits live's statsbot_gpt-5-mini; move it only
-# off that exact inherited value (or an empty one) - anything else was set on
-# purpose and is reported, not changed. Live keeps its own model either way.
-STUDY_DEPLOYMENT=statsbot-5.4-mini
+# The study's chat model: gpt-6.1-terra, chosen in the 10 Dec 2026 comparison (replacing the
+# 27 Nov pick gpt-5.4-mini) and preregistered. A pilot .env derived from live inherits live's
+# statsbot_gpt-5-mini, and an older pilot .env carries statsbot-5.4-mini; move it only off one of
+# those exact values (or an empty one) - anything else was set on purpose and is reported, not
+# changed. Live keeps its own model either way (scripts/study-live-deploy.sh moves live).
+STUDY_DEPLOYMENT=statsbot-6.1-terra
+STUDY_MODEL=gpt-6.1-terra
 set_env() {  # replace or add one key; logs the value, so never for secrets
   if grep -q "^$1=" "$APP/.env"; then
     sed -i "s#^$1=.*#$1=$2#" "$APP/.env"
@@ -313,9 +315,9 @@ set_env() {  # replace or add one key; logs the value, so never for secrets
   log ".env: $1=$2"
 }
 cur_dep="$(sed -n 's/^AZURE_DEPLOYMENT=//p' "$APP/.env" | tail -n1)"
-if [ -z "$cur_dep" ] || [ "$cur_dep" = "statsbot_gpt-5-mini" ]; then
+if [ -z "$cur_dep" ] || [ "$cur_dep" = "statsbot_gpt-5-mini" ] || [ "$cur_dep" = "statsbot-5.4-mini" ]; then
   set_env AZURE_DEPLOYMENT "$STUDY_DEPLOYMENT"
-  set_env AZURE_MODEL gpt-5.4-mini
+  set_env AZURE_MODEL "$STUDY_MODEL"
   set_env AZURE_API_VERSION 2025-04-01-preview
   set_env AZURE_REASONING_EFFORT low
   cur_dep="$STUDY_DEPLOYMENT"
