@@ -59,6 +59,28 @@
                   "with": "src/environments/environment.development.ts"
                 }
               ]
+            },
+            "rag-pilot": {
+              "outputHashing": "all",
+              "baseHref": "/rag-pilot-test/",
+              "budgets": [
+                {
+                  "type": "initial",
+                  "maximumWarning": "1.2MB",
+                  "maximumError": "1.5MB"
+                },
+                {
+                  "type": "anyComponentStyle",
+                  "maximumWarning": "2kB",
+                  "maximumError": "4kB"
+                }
+              ],
+              "fileReplacements": [
+                {
+                  "replace": "src/environments/environment.ts",
+                  "with": "src/environments/environment.ragpilot.ts"
+                }
+              ]
             }
           },
           "defaultConfiguration": "production"
@@ -114,6 +136,7 @@
   "cli": {
     "schematicCollections": [
       "angular-eslint"
-    ]
+    ],
+    "analytics": false
   }
 }

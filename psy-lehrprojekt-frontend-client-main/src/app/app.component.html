@@ -24,7 +24,7 @@
 }
 
 @if(ready() && student().registered && student().activated){
-  <app-chat [student]="student()"></app-chat>
+  <app-chat [student]="student()" (allocationRequired)="reloadStudent()"></app-chat>
 }
 
 @if(ready() && student().registered && !student().activated){
