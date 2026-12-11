@@ -84,7 +84,7 @@
 
           @if(!success){
             <button style="margin-bottom: 50px;" type="submit" mat-raised-button
-            [disabled]="!this.registrierungForm.valid">Register
+            [disabled]="!this.registrierungForm.valid || submitting">Register
             </button>
           }
 

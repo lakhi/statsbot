@@ -225,7 +225,14 @@ fi
 # --- 5. pilot .env: derived from live, with the pilot overrides appended ---
 if [ ! -f "$APP/.env" ]; then
   log "creating pilot .env from the live one"
-  grep -vE '^(APP_URL|DB_PREFIX|RAG_|AZURE_EMBED_|TUTOR_|STUDY_)=' "$LIVE_APP/.env" > "$APP/.env"
+  # Whole key names: each prefix needs its [A-Z0-9_]* tail, or `RAG_=` matches only
+  # a key literally called RAG_. ROSTER_KEY never comes over: the pilot makes its
+  # own below, and the live key on a stack every u:account can reach would let
+  # anyone with it re-derive the live roster from guessable uids. Every RAG_/
+  # AZURE_EMBED_/TUTOR_/STUDY_ key the pilot needs is set in the block below, and
+  # a live STUDY_OPENS_AT would move the pilot's prior-use cut-off.
+  grep -vE '^(APP_URL|DB_PREFIX|ROSTER_KEY|RAG_[A-Z0-9_]*|AZURE_EMBED_[A-Z0-9_]*|TUTOR_[A-Z0-9_]*|STUDY_[A-Z0-9_]*)=' \
+    "$LIVE_APP/.env" > "$APP/.env"
   cat >> "$APP/.env" <<'ENV'
 
 # ---------------- RAG pilot overrides ----------------

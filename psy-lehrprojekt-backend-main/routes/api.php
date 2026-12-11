@@ -216,26 +216,39 @@ Route::post('/messages', function (Request $request) {
     //A turn that failed outright is recorded (turn_error, no message text) and
     //refused, never saved as an empty answer: failure rates per condition are
     //part of the analysis, and before this a failed turn left no trace at all.
-    $content = $gptResponse?->successful() ? ($gptResponse['choices'][0]['message']['content'] ?? null) : null;
-    if ($gptResponse === null || trim((string) $content) === '') {
-        $finish = $gptResponse?->successful() ? ($gptResponse['choices'][0]['finish_reason'] ?? null) : null;
+    $refuse = function (string $error) use ($student, $arm, $started, $gptResponse, $t0): never {
         DB::table('turn_error')->insert([
             'student_id' => $student->id,
             'arm' => $arm,
             'started' => $started,
             'http_status' => $gptResponse?->status(),
-            'error' => $gptResponse === null ? 'connection'
-                : ($finish !== null ? 'empty:'.$finish : (string) ($gptResponse['error']['code'] ?? 'http_'.$gptResponse->status())),
+            'error' => $error,
             'latency_ms' => (int) round((microtime(true) - $t0) * 1000),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
         abort($gptResponse === null ? 504 : 502, 'the model did not answer');
+    };
+
+    $content = $gptResponse?->successful() ? ($gptResponse['choices'][0]['message']['content'] ?? null) : null;
+    if ($gptResponse === null || trim((string) $content) === '') {
+        $finish = $gptResponse?->successful() ? ($gptResponse['choices'][0]['finish_reason'] ?? null) : null;
+        $refuse($gptResponse === null ? 'connection'
+            : ($finish !== null ? 'empty:'.$finish : (string) ($gptResponse['error']['code'] ?? 'http_'.$gptResponse->status())));
     }
 
     //plain text ending in a "CITATIONS: ..." line; parse() splits the two and strips stray ids
     $answer = TutorPrompt::parse($content, $hits);
+
+    //The check above sees the RAW reply, which still carries the CITATIONS line
+    //and any inline ids. A reply that was nothing else is empty only now. Saved,
+    //it showed a blank bubble, and the empty assistant turn the chat then sends
+    //back fails 'messages.*.content' => 'required' on every later message of
+    //the topic - the student was stuck until they started a new one.
+    if ($answer['answer'] === '') {
+        $refuse('empty:parsed');
+    }
 
     //THE point where the RAG arms differ. null = this arm displays no sources;
     //[] = salient, nothing to cite (the UI shows its "no matching course

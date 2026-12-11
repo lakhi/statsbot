@@ -12,13 +12,17 @@
 #   2. download + sha256 gate; unpack
 #   3. open the sealed index and roster, check them
 #   4. back up: code tarball (without vendor/) + copies of the students and history TABLES
-#   5. code overlay into the live app (keeps .env, vendor/, storage/, composer.phar; the study
+#   5. migrations: ONLY the study's files, taken from the release (--realpath), one at a time,
+#      after verifying an EMPTY table prefix - run by the CURRENT live code, BEFORE the new code
+#      arrives. They only add nullable columns and new tables, which the current code ignores,
+#      so live keeps answering throughout. The other way round, the new code wrote to columns
+#      that did not exist yet (a 500 after the model had answered), and a failed migration
+#      left it there. Never a bare `migrate`: the live migrations table does not match the
+#      repo (schema drift), and a bare run could try to replay old create-table migrations.
+#   6. code overlay into the live app (keeps .env, vendor/, storage/, composer.phar; the study
 #      release deletes no file that main has, so an overlay leaves nothing stale)
-#   6. .env: study keys added if missing (never overwritten), model and budget moved off the
+#   7. .env: study keys added if missing (never overwritten), model and budget moved off the
 #      exact pre-study values only, STUDY_PHASE=off unless already set, arm override forced off
-#   7. migrations: ONLY the study's files, one --path at a time, after verifying an EMPTY
-#      table prefix. Never a bare `migrate`: the live migrations table does not match the repo
-#      (schema drift), and a bare run could try to replay old create-table migrations.
 #   8. roster import, kb:status, study:status, live row counts again
 set -euo pipefail
 
@@ -139,14 +143,33 @@ tar czf "/var/www/live-backend-backup-${ts}.tgz" -C /var/www --exclude='lehrproj
 log "code backup: /var/www/live-backend-backup-${ts}.tgz"
 log "table backups: $(php "$tmp/db.php" "$APP/.env" backup "$ts")"
 
-# --- 5. code overlay ---
+# --- 5. migrations: the study's files only, run by the CURRENT code, before the overlay ---
+# The prefix check boots the app that is about to run them - still the old one.
+effective="$(cd "$APP" && php -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php";
+  $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+  echo "[".config("database.connections.".config("database.default").".prefix")."]";' 2>"$tmp/prefix.err")" \
+  || { cat "$tmp/prefix.err" | tee -a "$LOG"; die "could not boot the app to check the table prefix"; }
+[ "$effective" = "[]" ] || die "effective table prefix is $effective, expected empty — not the live app"
+MIG="$tmp/x/backend/database/migrations"
+for m in "${MIGRATIONS[@]}"; do
+  [ -f "$MIG/$m" ] || die "the release lacks the migration $m"
+  if echo "$ran" | grep -qx "${m%.php}"; then log "migration already ran: $m"; continue; fi
+  log "migrating: $m"
+  if ! (cd "$APP" && php artisan migrate --realpath --path="$MIG/$m" --force --no-interaction) > "$tmp/m.out" 2>&1; then
+    cat "$tmp/m.out" | tee -a "$LOG"
+    die "migration $m FAILED — the live CODE was not touched and keeps answering (it ignores the added tables and columns). Fix, then re-run this deploy: migrations that ran are skipped."
+  fi
+  sed 's/^/    /' "$tmp/m.out" | tee -a "$LOG"
+done
+
+# --- 6. code overlay ---
 cp -R "$tmp/x/backend"/. "$APP/"
 rm -f "$APP/bootstrap/cache/"*.php
 mkdir -p "$APP/storage/framework/cache/data" "$APP/storage/framework/sessions" "$APP/storage/framework/views" "$APP/storage/logs"
 chmod -R ug+rwX "$APP/storage" "$APP/bootstrap/cache"
 log "code applied (package manifest cleared for local rediscovery)"
 
-# --- 6. .env ---
+# --- 7. .env ---
 ensure_env() { grep -q "^$1=" "$APP/.env" && return 0; [ -z "$(tail -c1 "$APP/.env")" ] || echo >> "$APP/.env"; echo "$1=$2" >> "$APP/.env"; log ".env: added $1=$2"; }
 set_env() { if grep -q "^$1=" "$APP/.env"; then sed -i "s#^$1=.*#$1=$2#" "$APP/.env"; else
   [ -z "$(tail -c1 "$APP/.env")" ] || echo >> "$APP/.env"; echo "$1=$2" >> "$APP/.env"; fi; log ".env: $1=$2"; }
@@ -172,22 +195,6 @@ fi
 cur_limit="$(envval TOKEN_LIMIT "$APP/.env")"
 { [ -z "$cur_limit" ] || [ "$cur_limit" = "50000" ]; } && set_env TOKEN_LIMIT 500000
 [ "$(envval TOKEN_LIMIT "$APP/.env")" = "500000" ] || log "WARNING: TOKEN_LIMIT=$(envval TOKEN_LIMIT "$APP/.env") — the preregistered study budget is 500000"
-
-# --- 7. migrations: the study's files only ---
-effective="$(cd "$APP" && php -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php";
-  $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-  echo "[".config("database.connections.".config("database.default").".prefix")."]";' 2>"$tmp/prefix.err")" \
-  || { cat "$tmp/prefix.err" | tee -a "$LOG"; die "could not boot the app to check the table prefix"; }
-[ "$effective" = "[]" ] || die "effective table prefix is $effective, expected empty — not the live app"
-for m in "${MIGRATIONS[@]}"; do
-  if echo "$ran" | grep -qx "${m%.php}"; then log "migration already ran: $m"; continue; fi
-  log "migrating: $m"
-  if ! (cd "$APP" && php artisan migrate --path="database/migrations/$m" --force --no-interaction) > "$tmp/m.out" 2>&1; then
-    cat "$tmp/m.out" | tee -a "$LOG"
-    die "migration $m FAILED — restore code from the backup above if the app misbehaves (tables are additive)"
-  fi
-  sed 's/^/    /' "$tmp/m.out" | tee -a "$LOG"
-done
 
 # --- 8. roster, checks ---
 if ! (cd "$APP" && php artisan study:roster-import "$tmp/roster.csv" --provenance=enrolment-2026-12-09) > "$tmp/r.out" 2>&1; then

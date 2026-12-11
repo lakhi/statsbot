@@ -26,6 +26,8 @@ export class RegisterComponent {
   success = false;
   registrationerror = false;
   errortext = "";
+  //true while POST /register is on its way: one request per acceptance
+  submitting = false;
 
   constructor(
     private fb: UntypedFormBuilder,
@@ -42,19 +44,31 @@ export class RegisterComponent {
 
 
   onSubmit() {
+    //A second click while the first request is on its way used to send a
+    //second POST /register. For a new student both can create a students row
+    //before either sees the other, and the study's allocation then has to
+    //repair two rows for one uid (Allocator::allocate).
+    if (this.submitting) {
+      return;
+    }
+    this.submitting = true;
     this.success = false;
     this.registrationerror = false;
 
-    let student = new Student();
+    const student = new Student();
 
-    this.dataService.registerStudent(student).subscribe(
-      data => {
+    this.dataService.registerStudent(student).subscribe({
+      next: data => {
 
         this.registered.emit(data);
 
         this.success = true;
       },
-    );
+      //DataService has already shown the error; let the student try again
+      error: () => {
+        this.submitting = false;
+      },
+    });
   }
 
 }

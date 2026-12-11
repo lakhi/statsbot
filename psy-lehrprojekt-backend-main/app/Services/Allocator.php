@@ -91,10 +91,15 @@ class Allocator
      * an arm" holds by construction - it replaces a mass `registered = 0`
      * reset whose ordering could silently leave students chatting unallocated
      * (= answered as control).
+     *
+     * A deactivated account is left out: it can never chat, so sending it
+     * through the disclaimer would only put someone in the randomisation list
+     * who cannot produce data. POST /messages refuses it with 403 as before.
      */
     public static function mustAllocate(Student $student): bool
     {
-        return config('study.phase') === 'study' && self::enabled() && $student->arm === null;
+        return config('study.phase') === 'study' && self::enabled() && $student->arm === null
+            && (bool) $student->activated;
     }
 
     /** bachelor | master from the roster, or null when the uid is not on it. */
@@ -156,11 +161,12 @@ class Allocator
      * more than it looks - a double-submitted disclaimer must not consume two
      * slots, and must never re-randomise someone who has already started.
      *
-     * Returns the arm, or null when the phase is 'off'.
+     * Returns the arm, or null when nothing is allocated: phase 'off', a study
+     * that has not opened yet, or a deactivated account (see mustAllocate).
      */
     public static function allocate(Student $student): ?string
     {
-        if (! self::enabled()) {
+        if (! self::enabled() || ! $student->activated) {
             return null;
         }
 
@@ -179,6 +185,34 @@ class Allocator
                 $student->stratum = $locked->stratum;
 
                 return $locked->arm;
+            }
+
+            //A slot this uid already holds IS its allocation, whichever students
+            //row claimed it. students.uid has no unique index, so a NEW student
+            //whose disclaimer is submitted twice can get two rows before either
+            //request sees the other, and the row lock above cannot serialise
+            //two different rows. One row wins the envelope. The other used to
+            //keep arm = NULL, be sent back to the disclaimer, and then fail on
+            //unique(phase, claimed_uid) at every retry - out of the study for good.
+            $held = DB::table('allocation_slot')
+                ->where('phase', $phase)
+                ->where('claimed_uid', $student->uid)
+                ->first();
+
+            if ($held) {
+                $student->arm = $held->arm;
+                $student->allocated_at = $held->claimed_at;
+                $student->stratum = $held->stratum;
+                self::freshBudget($student, $phase);
+                $student->save();
+
+                Log::warning('Allocator: a second students row adopted the slot its uid holds', [
+                    'phase' => $phase,
+                    'stratum' => $held->stratum,
+                    'seq' => $held->seq,
+                ]);
+
+                return $held->arm;
             }
 
             $stratum = self::stratumFor($student);
@@ -240,15 +274,7 @@ class Allocator
             $student->arm = $slot->arm;
             $student->allocated_at = now();
             $student->stratum = $stratum;
-
-            //a fresh budget for the study, counted from allocation - the
-            //preregistration's "fresh budget at go-live", since no message can
-            //precede allocation. Test-phase rehearsals keep their budget.
-            $limit = (int) config('study.token_limit');
-            if ($phase === 'study' && $limit > 0) {
-                $student->token_limit = $limit;
-                $student->token_left = $limit;
-            }
+            self::freshBudget($student, $phase);
 
             //saved HERE, inside the claim transaction. Stamping the arm outside
             //it would let a crash between the two leave a claimed slot whose
@@ -265,6 +291,20 @@ class Allocator
 
             return $slot->arm;
         });
+    }
+
+    /**
+     * A fresh budget for the study, counted from allocation - the
+     * preregistration's "fresh budget at go-live", since no message can
+     * precede allocation. Test-phase rehearsals keep their budget.
+     */
+    private static function freshBudget(Student $student, string $phase): void
+    {
+        $limit = (int) config('study.token_limit');
+        if ($phase === 'study' && $limit > 0) {
+            $student->token_limit = $limit;
+            $student->token_left = $limit;
+        }
     }
 
     /**

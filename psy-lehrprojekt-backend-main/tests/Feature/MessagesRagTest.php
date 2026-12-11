@@ -707,6 +707,38 @@ class MessagesRagTest extends TestCase
         $this->assertSame('empty:content_filter', \Illuminate\Support\Facades\DB::table('turn_error')->value('error'));
     }
 
+    public static function repliesEmptyOnceParsed(): array
+    {
+        return [
+            'only the CITATIONS line' => ['CITATIONS: hyptest-003'],
+            'only an inline id' => ['[hyptest-003]'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('repliesEmptyOnceParsed')]
+    public function test_a_reply_that_is_empty_once_its_citations_are_stripped_is_a_failed_turn(string $raw): void
+    {
+        // the raw reply is not empty, so the check before parse() lets it pass;
+        // saved, it would be a blank bubble and an empty assistant turn that
+        // fails validation on every later message of the topic
+        $this->seedStudent();
+        Http::fake([
+            '*/embeddings*' => Http::response(['data' => [['embedding' => [1, 0, 0], 'index' => 0]]]),
+            '*/chat/completions*' => Http::response([
+                'choices' => [['message' => ['content' => $raw], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 10, 'completion_tokens' => 5, 'total_tokens' => 15],
+            ]),
+        ]);
+
+        $this->ask('what is a p-value?')->assertStatus(502);
+
+        $this->assertSame(0, History::count(), 'never saved as an answer');
+        $err = \Illuminate\Support\Facades\DB::table('turn_error')->first();
+        $this->assertSame('empty:parsed', $err->error);
+        $this->assertSame(200, (int) $err->http_status);
+        $this->assertSame(10000, (int) Student::first()->token_left, 'nothing is billed for a failed turn');
+    }
+
     public function test_a_connection_failure_is_recorded_as_a_failed_turn(): void
     {
         $this->seedStudent(arm: 'no_rag');

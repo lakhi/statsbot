@@ -332,4 +332,53 @@ class StudyOpeningTest extends TestCase
             ->expectsOutputToContain('existing accounts on the roster: 1 of 1')
             ->assertSuccessful();
     }
+
+    public function test_a_second_row_for_the_same_uid_adopts_the_slot_that_uid_already_holds(): void
+    {
+        // a double-clicked disclaimer: two students rows for one uid (students.uid
+        // has no unique index), and the first one has already taken the envelope
+        $this->slots('master-new', ['rag_salient', 'no_rag']);
+        $this->roster('u:twice', 'master');
+        $first = $this->existing('u:twice');
+        $second = $this->existing('u:twice');
+        $this->assertSame('rag_salient', Allocator::allocate($first));
+
+        $this->assertSame('rag_salient', Allocator::allocate($second), 'the held envelope, not a second one');
+
+        $second->refresh();
+        $this->assertSame('rag_salient', $second->arm);
+        $this->assertSame('master-new', $second->stratum);
+        $this->assertNotNull($second->allocated_at);
+        $this->assertSame(500000, (int) $second->token_left);
+        $this->assertSame(1, DB::table('allocation_slot')->whereNotNull('claimed_uid')->count());
+    }
+
+    public function test_a_deactivated_student_is_neither_sent_to_the_disclaimer_nor_allocated(): void
+    {
+        $this->slots('master-new', ['no_rag']);
+        $this->roster('u:off', 'master');
+        $s = $this->existing('u:off');
+        $s->activated = false;
+        $s->save();
+        $_SERVER['uid'] = 'u:off';
+
+        $this->getJson('/api/student')->assertOk()->assertJsonPath('registered', true);
+        $this->register('u:off')->assertSuccessful();
+        $this->postJson('/api/messages', ['messages' => [['role' => 'user', 'content' => 'hi']], 'started' => 1])
+            ->assertStatus(403);
+
+        $this->assertNull(DB::table('students')->where('uid', 'u:off')->value('arm'));
+        $this->assertSame(0, DB::table('allocation_slot')->whereNotNull('claimed_uid')->count());
+    }
+
+    public function test_the_single_uid_roster_command_refuses_once_the_study_is_open(): void
+    {
+        $this->assertSame('open', Allocator::state());
+        $this->artisan('study:roster', ['uid' => 'u:late', 'status' => 'master'])->assertFailed();
+        $this->assertSame(0, DB::table('roster')->count());
+
+        Carbon::setTestNow('2026-12-12 10:00:00');      // armed: still allowed
+        $this->artisan('study:roster', ['uid' => 'u:late', 'status' => 'master'])->assertSuccessful();
+        $this->assertSame('master', Allocator::levelFor('u:late'));
+    }
 }
