@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 
@@ -49,5 +50,56 @@ describe('DataService', () => {
     // the greeting is UI copy and never leaves the browser
     expect(req.request.body.messages).toEqual([{ role: 'user', content: 'What is a p-value?' }]);
     req.flush({ content: 'a', token_left: 1, sources: [] });
+  });
+
+  describe('what a failed message tells the student', () => {
+    let notices: string[];
+
+    beforeEach(() => {
+      notices = [];
+      spyOn(TestBed.inject(MatSnackBar), 'open').and.callFake((text: string) => {
+        notices.push(text);
+        return null as never;
+      });
+    });
+
+    function failTurn(status: number): HttpErrorResponse | undefined {
+      let caught: HttpErrorResponse | undefined;
+      service.sendMessages(dialogue(), 1).subscribe({ error: e => caught = e });
+      httpMock.expectOne(r => r.url.endsWith('messages'))
+        .flush({ message: 'x' }, { status, statusText: 'x' });
+      return caught;
+    }
+
+    it('a model failure or timeout asks for a resend, not a reload', () => {
+      for (const status of [502, 504]) {
+        const err = failTurn(status);
+        expect(err?.status).toBe(status); // the caller still gets the real response
+      }
+      expect(notices).toEqual([
+        'StatsBot could not answer this time. Please send your message again.',
+        'StatsBot could not answer this time. Please send your message again.',
+      ]);
+    });
+
+    it('a 409 points to the conditions the next screen asks for', () => {
+      expect(failTurn(409)?.status).toBe(409);
+      expect(notices).toEqual(['Please agree to the conditions of use to continue.']);
+    });
+
+    it('anything else keeps the generic notice', () => {
+      failTurn(500);
+      failTurn(403);
+      expect(notices.length).toBe(2);
+      expect(notices.every(n => n.startsWith('Something went wrong'))).toBeTrue();
+    });
+
+    it('other requests keep the generic notice even on a 502', () => {
+      service.getHistory().subscribe({ error: () => undefined });
+      httpMock.expectOne(r => r.url.endsWith('history'))
+        .flush('bad gateway', { status: 502, statusText: 'Bad Gateway' });
+      expect(notices.length).toBe(1);
+      expect(notices[0]).toContain('Something went wrong');
+    });
   });
 });

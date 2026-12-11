@@ -49,6 +49,21 @@ export class AppComponent {
 
   }
 
+  //The chat was refused until this student accepts the disclaimer (see
+  //ChatComponent.allocationRequired). /student now reports registered=false,
+  //so re-reading it swaps the chat for the disclaimer without a page reload.
+  reloadStudent(){
+
+    this.dataService.getStudent().subscribe(data => {
+
+      if(data.token_left<0){data.token_left = 0;}
+
+      this.student.set(data);
+
+    });
+
+  }
+
 
 }
 

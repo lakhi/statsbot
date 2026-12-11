@@ -166,6 +166,42 @@ describe('ChatComponent', () => {
       expect(notice()).toContain('used up');
     });
 
+    it('on a 409, hands the message back and asks for the disclaimer', () => {
+      render(50000, 50000); // tab opened before the study, no condition yet
+      let asked = 0;
+      component.allocationRequired.subscribe(() => asked++);
+      component.newMessage.set('What is a p-value?');
+      component.sendMessage();
+
+      httpMock.expectOne(r => r.url.endsWith('messages'))
+        .flush({ message: 'allocation required' }, { status: 409, statusText: 'Conflict' });
+
+      expect(asked).toBe(1);
+      expect(component.progressMode()).toBeFalse();
+      expect(component.messages().map(m => m.role)).toEqual(['assistant']);
+      expect(component.newMessage()).toBe('What is a p-value?');
+      // the student is re-read by AppComponent, not here
+      httpMock.expectNone(r => r.url.endsWith('student'));
+    });
+
+    it('on a model failure (502/504), stays in the chat for a resend', () => {
+      render(500000, 500000);
+      let asked = 0;
+      component.allocationRequired.subscribe(() => asked++);
+
+      for (const status of [502, 504]) {
+        component.newMessage.set('What is a p-value?');
+        component.sendMessage();
+        httpMock.expectOne(r => r.url.endsWith('messages'))
+          .flush({ message: 'x' }, { status, statusText: 'x' });
+        expect(component.newMessage()).toBe('What is a p-value?');
+      }
+
+      expect(asked).toBe(0);
+      expect(component.messages().map(m => m.role)).toEqual(['assistant']);
+      httpMock.expectNone(r => r.url.endsWith('student'));
+    });
+
     it('sends on Enter without leaking the newline into the next message', async () => {
       render(500000, 500000);
       spyOn(component, 'scrollToEnd');

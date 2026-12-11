@@ -1,4 +1,4 @@
-import { Component, computed, ElementRef, model, OnInit, signal, Signal, ViewChild } from '@angular/core';
+import { Component, computed, ElementRef, model, OnInit, output, signal, Signal, ViewChild } from '@angular/core';
 import { DataService } from '../data.service';
 import { Message } from '../models/message';
 import { History } from '../models/history';
@@ -40,6 +40,12 @@ export class ChatComponent implements OnInit {
   @ViewChild('newMsg', { static: true }) newMessageField?: ElementRef;
 
   student = model<Student>(new Student());
+
+  //The backend refused a turn with 409: the study opened while this tab was in
+  //the chat, and the student has to accept the disclaimer before anything is
+  //answered. Which screen shows is AppComponent's call, so it is told here
+  //and re-reads the student, who now comes back as not registered.
+  allocationRequired = output<void>();
 
   //flag for state of progress bar
   progressMode = signal<boolean>(false);
@@ -306,6 +312,11 @@ export class ChatComponent implements OnInit {
                 token_limit: fresh.token_limit
               }))
             });
+          }
+
+          //409 = no condition yet in an open study; see allocationRequired
+          if(err instanceof HttpErrorResponse && err.status===409){
+            this.allocationRequired.emit();
           }
 
         }
