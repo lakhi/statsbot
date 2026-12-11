@@ -287,6 +287,18 @@ if [ -n "${CORPUS_KEY:-}" ] && ! grep -q '^CORPUS_KEY=' "$APP/.env"; then
   log ".env: added CORPUS_KEY (value not logged)"
 fi
 
+# Every roster lookup hashes the uid with ROSTER_KEY (App\Support\RosterHash) and
+# throws without one, so a pilot .env without it fails every new registration.
+# The pilot roster only ever holds test uids added with study:roster, so it gets
+# its OWN key, made here: the live key never needs to reach this stack. Kept
+# once made - a new key would orphan the test rows hashed with the old one.
+if ! grep -q '^ROSTER_KEY=.' "$APP/.env"; then
+  sed -i '/^ROSTER_KEY=\s*$/d' "$APP/.env"
+  [ -z "$(tail -c1 "$APP/.env")" ] || echo >> "$APP/.env"
+  printf 'ROSTER_KEY=%s\n' "$(php -r 'echo base64_encode(random_bytes(32));')" >> "$APP/.env"
+  log ".env: added a pilot-only ROSTER_KEY (generated on the pod, value not logged)"
+fi
+
 # The pilot started on the hyptest index; the corpus now installs under a stable
 # name. Move the path only off that exact old default - any other value was set
 # on purpose and is left alone.
