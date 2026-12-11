@@ -191,9 +191,11 @@ class Allocator
 
             //SKIP LOCKED keeps two students arriving in the same second from
             //queueing on the same row; MariaDB 11.4 on the pod supports it.
-            //SQLite (the test connection) has no such syntax and serialises
-            //writes anyway, so the hint is simply omitted there.
-            if (DB::connection()->getDriverName() === 'mysql') {
+            //Laravel 11 names the driver 'mysql' or 'mariadb' depending on
+            //DB_CONNECTION, and both reach the same server, so both get the
+            //lock. SQLite (the test connection) has no such syntax and
+            //serialises writes anyway, so the hint is simply omitted there.
+            if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
                 $query->lock('FOR UPDATE SKIP LOCKED');
             }
 
@@ -212,13 +214,28 @@ class Allocator
                 abort(503, 'allocation sequence exhausted');
             }
 
-            DB::table('allocation_slot')
+            //Only an unclaimed slot may be stamped. Under the row lock above
+            //this always matches; the condition is what stops a lock that did
+            //not apply from silently handing two students the same envelope
+            //and erasing the first claim from the ledger.
+            $stamped = DB::table('allocation_slot')
                 ->where('id', $slot->id)
+                ->whereNull('claimed_uid')
                 ->update([
                     'claimed_uid' => $student->uid,
                     'claimed_at' => now(),
                     'updated_at' => now(),
                 ]);
+
+            if ($stamped !== 1) {
+                Log::error('Allocator: slot claimed concurrently', [
+                    'phase' => $phase,
+                    'stratum' => $stratum,
+                    'seq' => $slot->seq,
+                ]);
+
+                abort(503, 'allocation conflict, please retry');
+            }
 
             $student->arm = $slot->arm;
             $student->allocated_at = now();
